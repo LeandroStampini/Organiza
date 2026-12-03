@@ -14,6 +14,9 @@ class CategoryProductsScreen extends StatefulWidget {
 }
 
 class _CategoryProductsScreenState extends State<CategoryProductsScreen> {
+  // folga para os outros campos dentro do limite de 1 MB do documento
+  static const _maxPhotoChars = 750000;
+
   final ImagePicker _picker = ImagePicker();
   late final _productsStream = InventoryService.watchProductsOf(
     widget.category.id,
@@ -94,7 +97,23 @@ class _CategoryProductsScreenState extends State<CategoryProductsScreen> {
     if (image == null) return null;
 
     final bytes = await image.readAsBytes();
-    return 'data:${image.mimeType ?? 'image/jpeg'};base64,${base64Encode(bytes)}';
+    final dataUrl =
+        'data:${image.mimeType ?? 'image/jpeg'};base64,${base64Encode(bytes)}';
+    // Documento do Firestore tem limite de 1 MB; acima disso o servidor recusa
+    // o produto inteiro. Alguns formatos (PNG, HEIC) não são comprimidos pelo picker.
+    if (dataUrl.length > _maxPhotoChars) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Imagem grande demais. Tire uma foto pela câmera ou escolha outra imagem.',
+            ),
+          ),
+        );
+      }
+      return null;
+    }
+    return dataUrl;
   }
 
   @override
@@ -162,8 +181,11 @@ class _CategoryProductsScreenState extends State<CategoryProductsScreen> {
                     ),
                     IconButton(
                       icon: const Icon(Icons.delete, color: Colors.red),
-                      onPressed: () =>
-                          InventoryService.deleteProduct(product.id),
+                      onPressed: () => reportWriteFailure(
+                        context,
+                        InventoryService.deleteProduct(product.id),
+                        'excluir "${product.name}"',
+                      ),
                     ),
                   ],
                 ),
@@ -196,7 +218,11 @@ class _CategoryProductsScreenState extends State<CategoryProductsScreen> {
           ),
           ElevatedButton(
             onPressed: () {
-              InventoryService.deleteCategory(widget.category.id);
+              reportWriteFailure(
+                context,
+                InventoryService.deleteCategory(widget.category.id),
+                'excluir a categoria',
+              );
               Navigator.pop(dialogContext);
               Navigator.pop(context);
             },
@@ -394,22 +420,39 @@ class _CategoryProductsScreenState extends State<CategoryProductsScreen> {
                             setDialogState(() => dialogError = missing);
                             return;
                           }
-                          setDialogState(() => saving = true);
+                          setDialogState(() {
+                            saving = true;
+                            dialogError = null;
+                          });
 
                           // o código precisa ser único, pois é por ele que o site acha o produto na venda
-                          final code = await InventoryService.resolveCode(
-                            autoCode ? "" : codeController.text,
-                          );
-                          final owner = await InventoryService.productWithCode(
-                            code,
-                            exceptId: editProduct?.id,
-                          );
-                          if (!context.mounted) return;
-                          if (owner != null) {
+                          final String code;
+                          final Product? owner;
+                          try {
+                            code = await InventoryService.resolveCode(
+                              autoCode ? "" : codeController.text,
+                            );
+                            owner = await InventoryService.productWithCode(
+                              code,
+                              exceptId: editProduct?.id,
+                            );
+                          } catch (e) {
+                            // antes o erro escapava e o botão ficava travado em "salvando"
+                            if (!context.mounted) return;
                             setDialogState(() {
                               saving = false;
                               dialogError =
-                                  'O código $code já é do produto "${owner.name}"';
+                                  "Não foi possível verificar o código: ${InventoryService.describeError(e)}";
+                            });
+                            return;
+                          }
+                          if (!context.mounted) return;
+                          if (owner != null) {
+                            final ownerName = owner.name;
+                            setDialogState(() {
+                              saving = false;
+                              dialogError =
+                                  'O código $code já é do produto "$ownerName"';
                             });
                             return;
                           }
@@ -417,24 +460,32 @@ class _CategoryProductsScreenState extends State<CategoryProductsScreen> {
                           final safeQuantity = quantity < 0 ? 0 : quantity;
                           // aparece na hora e sincroniza quando houver internet
                           if (editProduct != null) {
-                            InventoryService.updateProduct(
-                              editProduct,
-                              code: code,
-                              name: productName.trim(),
-                              quantity: safeQuantity,
-                              price: price,
-                              photo: selectedPhoto,
-                            );
-                          } else {
-                            InventoryService.addProduct(
-                              Product(
+                            reportWriteFailure(
+                              context,
+                              InventoryService.updateProduct(
+                                editProduct,
                                 code: code,
                                 name: productName.trim(),
                                 quantity: safeQuantity,
                                 price: price,
-                                categoryId: widget.category.id,
                                 photo: selectedPhoto,
                               ),
+                              'salvar "${productName.trim()}"',
+                            );
+                          } else {
+                            reportWriteFailure(
+                              context,
+                              InventoryService.addProduct(
+                                Product(
+                                  code: code,
+                                  name: productName.trim(),
+                                  quantity: safeQuantity,
+                                  price: price,
+                                  categoryId: widget.category.id,
+                                  photo: selectedPhoto,
+                                ),
+                              ),
+                              'adicionar "${productName.trim()}"',
                             );
                           }
                           Navigator.pop(context);

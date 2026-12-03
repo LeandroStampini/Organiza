@@ -13,6 +13,26 @@ class InventoryService {
   static final _movements = _db.collection('movements');
   static final _sales = _db.collection('sales');
 
+  /// Mensagem para quando o servidor recusa uma gravação. A escrita some da
+  /// tela quando isso acontece, então o usuário precisa saber o motivo.
+  static String describeError(Object error) {
+    if (error is FirebaseException) {
+      switch (error.code) {
+        case 'permission-denied':
+          return 'o servidor recusou a gravação (sem permissão). Saia e entre de novo no app.';
+        case 'unauthenticated':
+          return 'sua sessão expirou. Saia e entre de novo no app.';
+        case 'invalid-argument':
+          return 'os dados foram recusados pelo servidor. Tente com uma foto menor.';
+        case 'resource-exhausted':
+          return 'o limite do servidor foi atingido. Tente mais tarde.';
+        default:
+          return 'erro do servidor (${error.code}).';
+      }
+    }
+    return 'erro inesperado ($error).';
+  }
+
   static Stream<List<Category>> watchCategories() => _categories
       .orderBy('name')
       .snapshots()
@@ -39,11 +59,23 @@ class InventoryService {
       .snapshots()
       .map((s) => s.docs.map(Sale.fromDoc).toList());
 
+  /// Consulta o servidor, mas sem travar a tela: com rede ruim ou fora do ar,
+  /// usa o que já está no cache local (a tela inicial mantém os produtos sincronizados).
+  static Future<QuerySnapshot<Map<String, dynamic>>> _fetch(
+    Query<Map<String, dynamic>> query,
+  ) async {
+    try {
+      return await query.get().timeout(const Duration(seconds: 6));
+    } catch (_) {
+      return query.get(const GetOptions(source: Source.cache));
+    }
+  }
+
   /// Gera o código automático, ou devolve o produto que já usa o código digitado.
   static Future<String> resolveCode(String typed) async {
     final code = typed.trim().toUpperCase();
     if (code.isNotEmpty) return code;
-    final all = await _products.get();
+    final all = await _fetch(_products);
     return nextCode(all.docs.map((d) => (d.data()['code'] ?? '') as String));
   }
 
@@ -51,7 +83,7 @@ class InventoryService {
     String code, {
     String? exceptId,
   }) async {
-    final found = await _products.where('code', isEqualTo: code).get();
+    final found = await _fetch(_products.where('code', isEqualTo: code));
     for (final doc in found.docs) {
       if (doc.id != exceptId) return Product.fromDoc(doc);
     }
@@ -132,4 +164,27 @@ class InventoryService {
 
   static Future<void> deleteProduct(String productId) =>
       _products.doc(productId).delete();
+}
+
+/// As telas não esperam a gravação (funciona offline), mas se o servidor
+/// recusar, avisa o usuário em vez de a alteração sumir sem explicação.
+/// Chame antes de fechar o diálogo: o aviso usa o ScaffoldMessenger da tela.
+void reportWriteFailure(
+  BuildContext context,
+  Future<void> write,
+  String action,
+) {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  write.catchError((Object error) {
+    debugPrint('Falha ao $action: $error');
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(
+          'Não foi possível $action: ${InventoryService.describeError(error)}',
+        ),
+        backgroundColor: Colors.red.shade700,
+        duration: const Duration(seconds: 8),
+      ),
+    );
+  });
 }

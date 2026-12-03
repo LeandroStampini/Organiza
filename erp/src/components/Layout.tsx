@@ -13,7 +13,7 @@ const links = [
 ];
 
 export default function Layout({ user }: { user: User }) {
-  const { loading } = useData();
+  const { loading, syncError } = useData();
 
   return (
     <div className="shell">
@@ -36,7 +36,14 @@ export default function Layout({ user }: { user: User }) {
           </button>
         </div>
       </header>
-      <main className="content">{loading ? <p className="muted">Carregando estoque…</p> : <Outlet />}</main>
+      <main className="content">
+        {syncError && (
+          <div className="banner" role="alert">
+            <span>{syncError}</span>
+          </div>
+        )}
+        {loading ? <p className="muted">Carregando estoque…</p> : <Outlet />}
+      </main>
     </div>
   );
 }

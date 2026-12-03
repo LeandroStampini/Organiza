@@ -359,9 +359,13 @@ class _HomeScreenState extends State<HomeScreen> {
                     if (categoryName.trim().isEmpty) return;
 
                     // aparece na hora e sincroniza quando houver internet
-                    InventoryService.addCategory(
-                      categoryName.trim(),
-                      selectedColor,
+                    reportWriteFailure(
+                      context,
+                      InventoryService.addCategory(
+                        categoryName.trim(),
+                        selectedColor,
+                      ),
+                      'salvar a categoria',
                     );
 
                     Navigator.pop(context);
